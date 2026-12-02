@@ -1,0 +1,14 @@
+{
+  "name": "compute-rental-desk",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "engines": {"node": ">=20"},
+  "scripts": {
+    "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "start": "node dist/src/transport/server.js",
+    "demo": "node dist/src/transport/demo.js"
+  },
+  "devDependencies": {"@types/node": "22.15.30", "typescript": "5.8.3"}
+}
