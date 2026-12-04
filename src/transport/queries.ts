@@ -92,7 +92,8 @@ export const queries: QueryRoute[] = [
         path: /^\/orders$/,
         execute: ({ state, actor, params }) => {
             const raw = input.field(params, 'status');
-            const status = raw === undefined ? undefined : input.pick(raw, '订单状态', ['reserved', 'running', 'awaiting_usage', 'settled']);
+            const status = raw === undefined ? undefined
+                : input.pick(raw, '订单状态', ['reserved', 'running', 'awaiting_usage', 'reconciliation_pending', 'settled']);
             const after = input.optionalId(input.field(params, 'after'), '游标');
             return readback.allOrders(state, actor, status, after, input.page(params, 'limit', 30, 1, 100));
         },

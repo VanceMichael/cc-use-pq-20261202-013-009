@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createDesk } from './server.js';
 import { minute, type Role } from '../core.js';
 
-const directory = mkdtempSync(join(tmpdir(), 'compute-desk-demo-'));
+const directory = mkdtempSync(join(tmpdir(), 'compute-rental-desk-demo-'));
 const stamp = (at: string) => '2026-12-10T' + at + ':00Z';
 let clock = minute(new Date(stamp('09:00')));
 let serial = 0;
@@ -48,32 +48,38 @@ try {
     await call('finance', 'accounts', '/vouchers', {
         id: 'grant', tenant: 'studio', region: 'east', expiresAt: stamp('18:00'), amount: 30,
     });
+    // 新订单选择机房与设备双来源核对。
     await call('tenant', 'studio', '/quotes', {
         id: 'shoot', poolId: 'pool', start: stamp('12:00'), end: stamp('13:00'), units: 1,
-        maximum: 150, timeout: 20, voucherId: 'grant',
+        maximum: 150, timeout: 20, voucherId: 'grant', dualMetering: true,
     });
     const reservation = await call('tenant', 'studio', '/quotes/shoot/confirm', {});
+    assert.equal(reservation.order.meteringMode, 'dual');
     clock = minute(new Date(stamp('12:05')));
     await call('supplier', 'vendor', '/orders/shoot/activate', {});
-    clock = minute(new Date(stamp('12:25')));
+    clock = minute(new Date(stamp('12:35')));
     await call('supplier', 'vendor', '/orders/shoot/close-service', {});
+    // 机房按 15 分钟分段，设备按 30 分钟分段，边界对齐时整块核对。
     await call('supplier', 'vendor', '/meter-reports', { entries: [
-        { orderId: 'shoot', receipt: 'usage2', start: stamp('12:15'), end: stamp('12:25'), unitMinutes: 5 },
-        { orderId: 'shoot', receipt: 'usage1', start: stamp('12:05'), end: stamp('12:15'), unitMinutes: 8 },
+        { orderId: 'shoot', source: 'hall', receipt: 'h1', start: stamp('12:05'), end: stamp('12:20'), unitMinutes: 12 },
+        { orderId: 'shoot', source: 'hall', receipt: 'h2', start: stamp('12:20'), end: stamp('12:35'), unitMinutes: 9 },
+        { orderId: 'shoot', source: 'device', receipt: 'd1', start: stamp('12:05'), end: stamp('12:35'), unitMinutes: 21 },
     ] });
+    const reconciled = await call('dispatcher', 'desk', '/orders/shoot');
+    assert.equal(reconciled.status, 'awaiting_usage');
+    assert.deepEqual(reconciled.reconciliation.unresolved, []);
     const receipt = await call('finance', 'accounts', '/orders/shoot/invoice', { receipt: 'bill-shoot' });
     const ledger = await call('tenant', 'studio', '/wallets/studio');
     const audit = await call('finance', 'accounts', '/invoices/bill-shoot');
-    assert.equal(reservation.commitment.ceiling, 130);
-    assert.equal(receipt.invoice.total, 36);
-    assert.equal(receipt.invoice.wallet, 6);
-    assert.equal(receipt.invoice.voucher, 30);
+    assert.equal(receipt.invoice.total, 52);
+    assert.equal(receipt.invoice.usage, 21);
+    assert.deepEqual(receipt.invoice.lines.map((line: { basis: string }) => line.basis), ['reported']);
     assert.equal(ledger.wallet.held, 0);
-    assert.equal(ledger.wallet.available, 494);
     assert.deepEqual(ledger.problems, []);
-    assert.deepEqual(audit.meterReceipts, ['usage1', 'usage2']);
-    console.log(JSON.stringify({ booked: reservation.order.id, paid: receipt.invoice.total,
-        voucher: receipt.invoice.voucher, balance: ledger.wallet.available, metering: audit.meterReceipts }, null, 2));
+    assert.deepEqual(audit.meterSources, ['device', 'hall']);
+    console.log(JSON.stringify({ booked: reservation.order.id, mode: reservation.order.meteringMode,
+        paid: receipt.invoice.total, lines: receipt.invoice.lines,
+        balance: ledger.wallet.available, sources: audit.meterSources }, null, 2));
 } finally {
     await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
     rmSync(directory, { recursive: true, force: true });

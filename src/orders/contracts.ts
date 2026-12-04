@@ -1,6 +1,7 @@
 import { conflict, invalid, lookup, unique, type Minute, type Window } from '../core.js';
 import type { Price } from '../billing/tariffs.js';
 import type { Profile } from '../inventory/pools.js';
+import type { MeteringMode } from '../metering/usage.js';
 
 export interface Request extends Window {
     id: string;
@@ -10,6 +11,7 @@ export interface Request extends Window {
     timeout: number;
     maximum: number;
     voucherId?: string;
+    dualMetering?: boolean;
 }
 
 export interface Offer extends Request {
@@ -23,6 +25,8 @@ export interface Offer extends Request {
     reason?: string;
 }
 
+export type OrderStatus = 'reserved' | 'running' | 'awaiting_usage' | 'reconciliation_pending' | 'settled';
+
 export interface Order extends Window {
     id: string;
     tenant: string;
@@ -32,12 +36,23 @@ export interface Order extends Window {
     units: number;
     confirmedAt: Minute;
     price: Price;
-    status: 'reserved' | 'running' | 'awaiting_usage' | 'settled';
+    status: OrderStatus;
+    meteringMode: MeteringMode;
     effectiveStart?: Minute;
     effectiveEnd?: Minute;
     outcome?: 'finished' | 'cancelled' | 'no_show' | 'fault';
     incidentId?: string;
+    reconcileDueAt?: Minute;
     invoice?: Invoice;
+}
+
+export interface InvoiceLine extends Window {
+    basis: 'reported' | 'concluded';
+    unitMinutes: number;
+    hallReceipts: string[];
+    deviceReceipts: string[];
+    conclusionId?: string;
+    reason?: string;
 }
 
 export interface Invoice {
@@ -50,6 +65,7 @@ export interface Invoice {
     total: number;
     voucher: number;
     wallet: number;
+    lines?: InvoiceLine[];
 }
 
 export function quoteById(quotes: Record<string, Offer>, id: string) {
@@ -107,6 +123,7 @@ export function sign(orders: Record<string, Order>, offer: Offer, now: Minute): 
         confirmedAt: now,
         price: offer.price,
         status: 'reserved',
+        meteringMode: offer.dualMetering ? 'dual' : 'single',
     };
     orders[order.id] = order;
     offer.phase = 'confirmed';

@@ -1,7 +1,8 @@
 import { absent, allow, owns, type Actor, type Minute } from '../core.js';
 import { getAllocation, getPool } from '../inventory/pools.js';
 import { quoteById, orderById, viewOffer, type Order } from './contracts.js';
-import { summary } from '../metering/usage.js';
+import { summary, dualSummary } from '../metering/usage.js';
+import * as workflow from './workflow.js';
 import type { State } from '../store.js';
 
 function access(actor: Actor, tenant: string, supplier: string): void {
@@ -17,7 +18,7 @@ function access(actor: Actor, tenant: string, supplier: string): void {
 export function quoteView(state: State, id: string, actor: Actor, now: Minute) {
     const offer = quoteById(state.quotes, id);
     access(actor, offer.tenant, offer.supplier);
-    return viewOffer(offer, now);
+    return { ...viewOffer(offer, now), meteringMode: offer.dualMetering ? 'dual' : 'single' };
 }
 
 export function orderView(state: State, id: string, actor: Actor) {
@@ -28,6 +29,7 @@ export function orderView(state: State, id: string, actor: Actor) {
         ...order,
         allocation: getAllocation(state.inventory, order.id),
         metering: meter && summary(meter, order.end),
+        reconciliation: workflow.meterView(state, order),
         commitment: actor.role !== 'supplier' ? state.ledger.commitments[id] : undefined,
     };
 }
@@ -52,7 +54,9 @@ export function invoiceView(state: State, receipt: string, actor: Actor) {
             end: record.effectiveEnd,
         },
         meterReceipts: meter?.readings.map(r => r.receipt) ?? [],
+        meterSources: meter ? [...new Set(meter.readings.map(r => r.source))].sort() : [],
         invoice: record.invoice,
+        lateReadings: meter?.lateReadings ?? [],
         commitment: actor.role !== 'supplier' ? state.ledger.commitments[id] : undefined,
     };
 }
@@ -68,10 +72,11 @@ export function allOrders(state: State, actor: Actor, status?: Order['status'], 
     return { orders: visible, next: ordered.length > limit ? visible.at(-1)?.id : null };
 }
 
-export function pending(state: State, now: Minute, supplier?: string) {
+export function pending(state: State, now: number, supplier?: string) {
     const unused = [];
     const live = [];
     const needsUse = [];
+    const needsReconciliation = [];
     const readyForBill = [];
     for (const order of Object.values(state.orders).sort((a, b) => a.end - b.end || a.id.localeCompare(b.id))) {
         if (supplier && supplier !== order.supplier) {
@@ -87,10 +92,34 @@ export function pending(state: State, now: Minute, supplier?: string) {
             live.push({ id: order.id, lastMinute: order.end, overdue: order.end <= now });
             continue;
         }
+        if (order.status === 'reconciliation_pending') {
+            const meter = state.meters[order.id];
+            const view = meter && dualSummary(meter, order);
+            needsReconciliation.push({
+                id: order.id, supplier: order.supplier,
+                unresolved: view?.unresolved ?? [],
+                reconcileDueAt: order.reconcileDueAt,
+                overdue: (order.reconcileDueAt ?? Number.MAX_SAFE_INTEGER) <= now,
+            });
+            continue;
+        }
         if (order.status !== 'awaiting_usage') {
             continue;
         }
         const meter = state.meters[order.id];
+        if (meter && meter.meteringMode === 'dual' && meter.stoppedAt !== undefined) {
+            const view = dualSummary(meter, order);
+            if (view.unresolved.length) {
+                needsReconciliation.push({
+                    id: order.id, supplier: order.supplier, unresolved: view.unresolved,
+                    reconcileDueAt: order.reconcileDueAt,
+                    overdue: (order.reconcileDueAt ?? Number.MAX_SAFE_INTEGER) <= now,
+                });
+            } else {
+                readyForBill.push({ id: order.id, outcome: order.outcome, supplier: order.supplier });
+            }
+            continue;
+        }
         const view = meter && summary(meter, order.end);
         if (view?.gaps.length) {
             needsUse.push({ id: order.id, gaps: view.gaps, supplier: order.supplier });
@@ -98,5 +127,5 @@ export function pending(state: State, now: Minute, supplier?: string) {
             readyForBill.push({ id: order.id, outcome: order.outcome, supplier: order.supplier });
         }
     }
-    return { unused, live, needsUse, readyForBill };
+    return { unused, live, needsUse, needsReconciliation, readyForBill };
 }

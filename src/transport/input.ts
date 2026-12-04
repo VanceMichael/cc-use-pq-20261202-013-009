@@ -1,5 +1,6 @@
 import { invalid, minute, Problem, type Actor, type Role } from '../core.js';
 import { profiles } from '../inventory/pools.js';
+import type { ReadingSource } from '../metering/usage.js';
 import type { IncomingHttpHeaders } from 'node:http';
 
 export type ObjectInput = Record<string, unknown>;
@@ -32,6 +33,14 @@ export function flag(value: unknown, field: string): boolean {
         invalid('boolean', field + '须为布尔值');
     }
     return value;
+}
+
+export function source(value: unknown): ReadingSource {
+    return pick(value, '回报来源', ['hall', 'device']);
+}
+
+export function optionalFlag(value: unknown, field: string): boolean | undefined {
+    return value === undefined ? undefined : flag(value, field);
 }
 
 export function pick<T extends string>(value: unknown, label: string, options: readonly T[]): T {
@@ -109,6 +118,7 @@ export function quote(data: ObjectInput, tenant: string) {
         timeout: count(data.timeout, '短时占位分钟数', 1, 90),
         maximum: count(data.maximum, '费用上限', 1, 1_000_000_000_000),
         voucherId: optionalId(data.voucherId, '算力券'),
+        dualMetering: optionalFlag(data.dualMetering, '双来源核对'),
     };
 }
 

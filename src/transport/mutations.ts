@@ -228,11 +228,29 @@ export const mutations: Route[] = [
             const item = order(context);
             owns(context.actor, 'supplier', item.supplier);
             const meter = lookup(context.state.meters, item.id, '计量记录');
-            return usage.receive(meter, {
+            const source = context.data.source === undefined ? 'hall' : input.source(context.data.source);
+            const outcome = usage.receive(meter, {
                 ...input.window(context.data),
                 receipt: input.identifier(context.data.receipt, '计量回执'),
                 unitMinutes: input.count(context.data.unitMinutes, '资源分钟量', 0, 10_000_000),
+                source,
             }, item.end, context.now);
+            workflow.refreshAfterReading(item, meter);
+            return { ...outcome.reading, replayed: outcome.replayed, late: outcome.late };
+        },
+    },
+    {
+        path: /^\/orders\/([^/]+)\/reconciliation-conclusion$/,
+        action: 'record_reconciliation_conclusion',
+        execute: context => {
+            const item = order(context);
+            allow(context.actor, 'dispatcher');
+            return workflow.concludeUsage(context.state, item, {
+                id: input.identifier(context.data.id, '结论编号'),
+                ...input.window(context.data),
+                unitMinutes: input.count(context.data.unitMinutes, '结论资源分钟量', 0, 10_000_000),
+                reason: input.explanation(context.data.reason, '人工结论依据'),
+            }, context.now);
         },
     },
     {
@@ -252,6 +270,7 @@ export const mutations: Route[] = [
                 orderId: input.identifier(item.orderId, '订单'),
                 receipt: input.identifier(item.receipt, '计量回执'),
                 unitMinutes: input.count(item.unitMinutes, '资源分钟量', 0, 10_000_000),
+                source: item.source === undefined ? 'hall' : input.source(item.source),
                 ...input.window(item),
             }));
             return ingest(state, actor.id, entries, now);

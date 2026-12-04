@@ -18,11 +18,22 @@
 | 故障 | `POST /pools/{id}/incidents`、`POST /orders/{id}/close-fault` | 故障暂停报价和启动，可用故障时刻关闭受影响订单。保留前段有效实报用量，免办理费。 |
 | 资金 | `POST /wallets`、`POST /wallets/{tenant}/credit`、`POST /vouchers` | 算力券限企业、地区与期限。确认时先承诺券额，再承诺账户余额。 |
 | 报价和确认 | `POST /quotes`、`POST /quotes/{id}/confirm` | 确认重新校验资金、报价时效及库存。之后的价目替换和撤券不改变已确认承诺。 |
-| 启停和回报 | `POST /orders/{id}/activate`、`POST /orders/{id}/close-service`、`POST /orders/{id}/readings` | 可乱序回报，区间不能重叠。空闲时间也以零用量回报。 |
-| 批量回报 | `POST /meter-reports`、`GET /meter-reports/missing` | 同一供应商批量送达，出现无效项时整批退回。可查看已经结束而尚未送达的区间。 |
-| 财务 | `POST /orders/{id}/invoice`、`GET /invoices/{receipt}`、`GET /operations/reconcile` | 完整计量后按实付扣款并释放剩余预留。可分别按回单、钱包和供应方对账。 |
+| 启停和回报 | `POST /orders/{id}/activate`、`POST /orders/{id}/close-service`、`POST /orders/{id}/readings` | 可乱序回报。机房单一来源订单区间不能重叠；双来源订单按 `hall`、`device` 分别接收，空闲时间也以零用量回报。 |
+| 批量回报 | `POST /meter-reports`、`GET /meter-reports/missing` | 同一供应商批量送达，出现无效项时整批退回。每条回报带来源，可查看已经结束而尚未核对的区间和缺报来源。 |
+| 双来源核对 | `POST /orders/{id}/reconciliation-conclusion`、`GET /orders/{id}` | 报价时以 `dualMetering` 选择机房与设备双回报。结束后进入待补核对，期限到达后办事员可对无法核对的片段登记有依据的人工结论。 |
+| 财务 | `POST /orders/{id}/invoice`、`GET /invoices/{receipt}`、`GET /operations/reconcile` | 完整核对后按实付扣款并释放剩余预留。回单逐段注明按实报还是按人工结论计算。可分别按回单、钱包和供应方对账。 |
 | 审计与待办 | `GET /quotes/{id}/history`、`GET /operations/audit`、`GET /operations/pending` | 回查报价、确认、实际履约、计量、回单以及下一步操作。 |
 
-停止服务后可以继续补送该次实际租用内的计量。只要回报还有空档，财务不能结算。已预约但未到场的订单按原价目收取办理费，服务开始前取消按原价目的取消费结算。故障登记发生前已接收跨越故障时刻的回报时，需要先核对回报，故障结单入口会返回冲突。已结订单保留原回单。
+停止服务后可以继续补送该次实际租用内的计量。机房单一来源订单只要回报还有空档，财务不能结算。已预约但未到场的订单按原价目收取办理费，服务开始前取消按原价目的取消费结算。故障登记发生前已接收跨越故障时刻的回报时，需要先核对回报，故障结单入口会返回冲突。已结订单保留原回单。
+
+### 双来源核对
+
+报价请求携带 `dualMetering: true` 时，订单按机房（`hall`）与现场设备（`device`）两个来源计量；不带该字段的订单仍是机房单一来源，沿用原合同，不接收设备回报、重叠即拒，也不会被改成等待双方回报。
+
+- 回报以 `source` 标明来源，两个来源可以使用各自编号的回执。同一来源内同编号回执重送且内容一致时按重放处理；同编号但内容不同会被拒绝，避免回执含义歧义。新编号回执与同一来源的已收事实重叠时，两份事实都保留并标记为 `disputed`（用量不同）或 `duplicate`（内容相同），核对结果相应标记冲突，不再静默丢弃。
+- 核对取两个来源全部回执边界的并集切分服务窗口。一种来源按十五分钟、另一种按半小时回报时，只有边界对齐且粗粒度整段用量等于细粒度各段之和时，才把整块认定为已核对；单凭一个总数不能声明每个片段都一致。仅有一方来件或两边用量对不上的片段保持未核对。
+- 双来源订单服务结束后进入 `reconciliation_pending`（待补核对），原资金承诺继续保留，财务只能对已核对区间出账。补报使全部片段可核对后自动回到可结算状态。
+- 补核对期限（服务结束后 24 小时）到达后仍无法核对的片段，办事员（dispatcher）可在 `reconciliation-conclusion` 登记不超过订购上限的用量和书面理由。回单的 `lines` 逐段标明 `reported`（双方核对的实报）或 `concluded`（人工结论）及其回执、结论编号和理由。
+- 已出账订单收到迟到回报时不重开回单，也不改动已付区间：与已付事实一致记为 `duplicate`，用量冲突记为 `conflict`，落在原空白或人工结论区间记为 `gap_fill`，并在回单视图的 `lateReadings` 中保留分段分类。相邻应补片段不会被迟到回执吞掉。
 
 成功写入通过本地带校验和的快照落盘，报价、库存、资金和用量同一事务保存。失败写入不会留下部分状态。运行时遇到损坏文件会报告错误，以便保留原有数据排查。
